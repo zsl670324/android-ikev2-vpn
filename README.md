@@ -1,0 +1,117 @@
+# Android 原生 IKEv2/IPsec VPN 一键部署
+
+用单个 bash 脚本把 Linux VPS 部署成 IKEv2/IPsec VPN 服务端。Android 11+（含 Android 17）使用**系统自带 VPN 客户端**即可连接，无需安装任何第三方 App，无需导入证书。支持 IPv4/IPv6 双栈全流量隧道。
+
+## 特性
+
+- 单文件脚本，幂等可重复执行
+- PSK 认证，手机端只需填 3 项（服务器地址、标识符、密钥）
+- IPv4/IPv6 双栈：客户端同时获得 `10.49.0.0/24` 与 `fd00:dead:beef:4900::/64` 地址，TS 为 `0.0.0.0/0, ::/0`
+- IPv4 出口 MASQUERADE，IPv6 出口 NAT66
+- 系统防火墙默认拒绝入站，仅放行必要端口
+- MSS 钳制 1360，解决"连上但网页打不开"
+- 自动识别主流发行版与防火墙后端
+
+## 支持的系统
+
+| 发行版 | 包管理器 |
+| --- | --- |
+| Debian / Ubuntu / Linux Mint / Raspberry Pi OS / Kali / Pop!_OS | apt |
+| RHEL / CentOS Stream / Rocky / AlmaLinux / Fedora / Oracle Linux | dnf / yum（自动引导 EPEL） |
+| Arch / Manjaro / EndeavourOS | pacman |
+| openSUSE Leap / Tumbleweed / SLES | zypper |
+| Alpine Linux | apk（OpenRC） |
+
+## 支持的防火墙
+
+- **nftables**（默认，写入 `/etc/nftables.conf`）
+- **firewalld**（自动 `add-service=ipsec`）
+- **ufw**（放行 500/4500/ESP/22）
+- **iptables**（无 nft 时兜底）
+
+## 一键安装
+
+在 VPS 上以 root 执行：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/zsl670324/android-ikev2-vpn/main/ikev2-install.sh)
+```
+
+或下载后执行：
+
+```bash
+curl -fsSL -o ikev2-install.sh https://raw.githubusercontent.com/zsl670324/android-ikev2-vpn/main/ikev2-install.sh
+bash ikev2-install.sh
+```
+
+也可以用仓库内的 `quick-install.sh`：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/zsl670324/android-ikev2-vpn/main/quick-install.sh)
+```
+
+### 可选环境变量
+
+```bash
+SERVER_ID=us.huxiao.ccwu.cc PSK=xxxx bash ikev2-install.sh   # 指定服务器标识与密钥
+NO_IPV6=1 bash ikev2-install.sh                              # VPS 无 IPv6 出网时
+POOL4=10.49.0.0/24 POOL6=fd00:dead:beef:4900::/64 bash ikev2-install.sh
+DNS4=1.1.1.1,8.8.8.8 DNS6=2606:4700:4700::1111,2001:4860:4860::8888 bash ikev2-install.sh
+```
+
+## 安装后必须人工完成
+
+脚本无法操作云端安全组，请在云厂商控制台放行：
+
+| 协议/端口 | 用途 |
+| --- | --- |
+| UDP 500 | IKE 握手 |
+| UDP 4500 | NAT-T 数据 |
+| **IP 协议号 50 (ESP)** | 无 NAT 直连时的加密数据 |
+
+⚠️ ESP 不是 TCP/UDP，只放行端口不够。Lightsail 里选"所有协议 / All"。Lightsail 的 IPv4 与 IPv6 防火墙是两套独立规则，都要加。
+
+## 手机端配置
+
+设置 → 网络和互联网 → VPN → 添加 VPN 配置：
+
+| 字段 | 值 |
+| --- | --- |
+| 类型 | IKEv2/IPsec PSK |
+| 服务器地址 | 脚本打印的公网 IPv4 |
+| IPsec 标识符 | `android`（脚本打印值） |
+| IPsec 预共享密钥 | 脚本打印的 PSK |
+| 用户名/密码 | 留空 |
+| CA 证书 | 留空 |
+
+> **中国移动网络注意**：移动网络会拦截 ESP（协议 50）。用 IPv6/域名接入时 IKE 能连上但数据全丢，表现为"已连接但上不了网、检测不到 IPv6"。服务器地址必须填 **IPv4 地址**，走 NAT-T/UDP 4500。联通网络无此限制。隧道内部仍是 IPv4/IPv6 双栈，与手机用哪个地址接入无关。
+
+## 排障
+
+```bash
+sudo swanctl --list-sas                                      # 查看 SA 与收发包计数
+sudo cat /proc/net/nf_conntrack | grep -E '10.49.0.1|fd00:dead'  # 查看隧道内连接
+journalctl -u strongswan -f                                  # 实时日志
+sudo nft list ruleset                                        # 防火墙规则
+```
+
+常见现象：
+
+| 现象 | 原因 / 处理 |
+| --- | --- |
+| 连上但收发包都是 0 | 云端未放行 ESP（协议 50） |
+| 连上能 ping 但网页打不开 | MSS 黑洞，检查 MSS=1360 钳制规则 |
+| 移动网络连上但上不了网 | 服务器地址改填 IPv4 地址 |
+| IPv6 网站不通 | VPS 无 IPv6 出网，用 `NO_IPV6=1` 重装 |
+
+## 实现说明
+
+- strongSwan 6.x，使用 `swanctl.conf`
+- 两条连接分别绑定 VPS 的本地 IPv4/IPv6 地址，避免 `%any` 导致匹配问题
+- 客户端 IDi 接受任意值（PSK 无绑定），"IPsec 标识符"填什么都可以
+- 服务端 IDr 设为脚本探测的公网地址或 `SERVER_ID`
+- 禁用无用的 `tpm` / `agent` 插件，日志干净
+
+## License
+
+MIT
