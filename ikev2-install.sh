@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Android 原生 IKEv2/IPsec VPN 一键安装脚本（IPv4/IPv6 双栈全流量）
-# 手机无需安装任何 App、无需证书
+# 原生客户端继续使用 PSK；另生成 strongSwan Android 客户端使用的 EAP/UDP 封装配置
 #
 # 支持系统：
 #   Debian / Ubuntu / Linux Mint / Raspberry Pi OS / Kali / Pop!_OS   (apt)
@@ -16,13 +16,14 @@
 # 用法：
 #   bash ikev2-install.sh
 #   SERVER_ID=us.huxiao.ccwu.cc PSK=xxxx bash ikev2-install.sh
+#   SERVER_ID=us.huxiao.ccwu.cc bash ikev2-install.sh  # 同时生成移动网络 UDP 封装配置
 #   NO_IPV6=1 bash ikev2-install.sh
 #   POOL4=10.49.0.0/24 POOL6=fd00:dead:beef:4900::/64 DNS4=1.1.1.1,8.8.8.8 bash ikev2-install.sh
 #
 # 安装后仍需人工完成（脚本无法代做）：
 #   云端安全组/防火墙放行 UDP 500、UDP 4500、ESP（IP 协议号 50）
 #   Lightsail 的 IPv4 与 IPv6 防火墙是两套，都要放行“所有协议/全部”
-#   中国移动网络拦截 ESP，手机端服务器地址请填 IPv4 地址（走 NAT-T/UDP 4500）
+#   移动网络兼容连接：strongSwan Android 客户端 + IKEv2/EAP（强制 UDP 封装）
 
 set -euo pipefail
 
@@ -34,6 +35,8 @@ DNS6="${DNS6:-2606:4700:4700::1111,2001:4860:4860::8888}"
 IDENTIFIER="${IDENTIFIER:-android}"
 MSS="${MSS:-1360}"
 NO_IPV6="${NO_IPV6:-0}"
+EAP_ID="${EAP_ID:-mobile-android}"
+EAP_PASSWORD="${EAP_PASSWORD:-}"
 
 log()  { printf '\033[1;32m[*]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
@@ -95,6 +98,10 @@ PUBLIC4="${PUBLIC4:-}"
 [ -n "$PUBLIC4" ] || PUBLIC4=$(curl -4 -s -m 5 https://api.ipify.org 2>/dev/null || true)
 [ -n "$PUBLIC4" ] || PUBLIC4="$LOCAL4"
 
+if [ -z "${SERVER_ID:-}" ] && [ -t 0 ]; then
+  printf '请输入手机使用的服务器域名（例如 us.huxiao.ccwu.cc；直接回车使用公网 IPv4 %s）：' "$PUBLIC4"
+  IFS= read -r SERVER_ID || SERVER_ID=""
+fi
 SERVER_ID="${SERVER_ID:-$PUBLIC4}"
 
 # 重跑安装时默认沿用已有 PSK，避免手机上已配置的密钥失效。
@@ -108,6 +115,10 @@ if [ -z "$PSK" ]; then
   done
 fi
 [ -n "$PSK" ] || PSK=$(openssl rand -hex 32)
+
+case "$EAP_ID" in
+  *[!A-Za-z0-9._@+-]*) die "EAP_ID 仅支持字母、数字及 . _ @ + -" ;;
+esac
 
 if [ "$NO_IPV6" = "1" ] || [ -z "${LOCAL6:-}" ]; then
   IPV6=0
@@ -198,6 +209,35 @@ EOF
 fi
 
 # ==================== 7. swanctl.conf ====================
+mkdir -p "$CONF_DIR/private" "$CONF_DIR/x509"
+chmod 700 "$CONF_DIR/private"
+EAP_KEY="$CONF_DIR/private/mobile-vpn-server-key.pem"
+EAP_CERT="$CONF_DIR/x509/mobile-vpn-server.pem"
+EAP_SECRET_FILE="$CONF_DIR/private/mobile-vpn-eap-password"
+if [ ! -s "$EAP_CERT" ] || [ ! -s "$EAP_KEY" ]; then
+  SAN="DNS:$SERVER_ID"
+  case "$SERVER_ID" in
+    *:*) SAN="IP:$SERVER_ID" ;;
+    ''|*[!0-9.]*) ;;
+    *) SAN="IP:$SERVER_ID" ;;
+  esac
+  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 \
+    -keyout "$EAP_KEY" -out "$EAP_CERT" \
+    -subj "/CN=$SERVER_ID" -addext "subjectAltName=$SAN" >/dev/null 2>&1
+  chmod 600 "$EAP_KEY"
+  chmod 644 "$EAP_CERT"
+fi
+if [ -z "$EAP_PASSWORD" ]; then
+  if [ -s "$EAP_SECRET_FILE" ]; then
+    EAP_PASSWORD=$(cat "$EAP_SECRET_FILE")
+  else
+    EAP_PASSWORD=$(openssl rand -hex 24)
+  fi
+fi
+[ -n "$EAP_PASSWORD" ] || die "EAP 密码不能为空"
+printf '%s\n' "$EAP_PASSWORD" > "$EAP_SECRET_FILE"
+chmod 600 "$EAP_SECRET_FILE"
+
 V6_CONN=""
 V6_POOL=""
 if [ "$IPV6" = "1" ]; then
@@ -275,10 +315,44 @@ ${V6_CONN}
             }
         }
     }
+    ikev2-eap-v6 {
+        version = 2
+        local_addrs = %any
+        remote_addrs = %any
+        proposals = default,aes256-sha256-modp3072,aes128-sha256-modp3072,aes256-sha1-modp2048,aes128-sha1-modp2048
+        pools = $POOLS_LINE
+        encap = yes
+        dpd_delay = 30s
+        mobike = yes
+        fragmentation = yes
+        rekey_time = 4h
+        local {
+            auth = pubkey
+            certs = mobile-vpn-server.pem
+            id = $SERVER_ID
+        }
+        remote {
+            auth = eap-mschapv2
+            id = $EAP_ID
+            eap_id = $EAP_ID
+        }
+        children {
+            ikev2-eap-child-v6 {
+                local_ts = $LOCAL_TS
+                esp_proposals = default,aes256-sha256-modp2048,aes128-sha256-modp2048,aes256-sha1-modp2048,aes128-sha1-modp2048
+                rekey_time = 1h
+                dpd_action = clear
+            }
+        }
+    }
 }
 secrets {
     ike-psk {
         secret = $PSK
+    }
+    eap-mobile-android {
+        id = $EAP_ID
+        secret = $EAP_PASSWORD
     }
 }
 pools {
@@ -291,6 +365,26 @@ ${V6_POOL}
 EOF
 chmod 600 "$CONF_DIR/swanctl.conf"
 log "swanctl.conf 已写入（$CONF_DIR）"
+
+# 生成可由 strongSwan Android 客户端导入的配置文件。
+CERT_B64=$(openssl base64 -A -in "$EAP_CERT")
+UUID_RAW=$(openssl rand -hex 16)
+PROFILE_UUID="${UUID_RAW:0:8}-${UUID_RAW:8:4}-${UUID_RAW:12:4}-${UUID_RAW:16:4}-${UUID_RAW:20:12}"
+PROFILE_FILE="${PROFILE_FILE:-/root/huxiao-ikev2-udp.sswan}"
+umask 077
+cat > "$PROFILE_FILE" <<EOF
+{
+  "uuid": "$PROFILE_UUID",
+  "name": "IKEv2 UDP ($SERVER_ID)",
+  "type": "ikev2-eap",
+  "remote": {"addr": "$SERVER_ID", "id": "$SERVER_ID", "cert": "$CERT_B64"},
+  "local": {"id": "$EAP_ID", "eap_id": "$EAP_ID", "shared_secret": "$EAP_PASSWORD"},
+  "ipv6-transport": true,
+  "dns-servers": ["1.1.1.1", "8.8.8.8"]
+}
+EOF
+chmod 600 "$PROFILE_FILE"
+log "strongSwan Android 导入文件已生成：$PROFILE_FILE（含凭据，请妥善保管）"
 
 # ==================== 8. 防火墙 ====================
 MANGLE4="        ip saddr $POOL4 tcp flags syn tcp option maxseg size set $MSS
@@ -406,12 +500,13 @@ log "服务已启动"
 echo
 echo "==================== 客户端配置 ===================="
 echo "类型          : IKEv2/IPsec PSK"
-echo "服务器地址    : $PUBLIC4   （中国移动网络必须用 IPv4 地址；联通可用域名）"
+echo "服务器地址    : $SERVER_ID"
 echo "IPsec 标识符  : $IDENTIFIER"
 echo "预共享密钥    : $PSK"
 echo "用户名/密码   : 留空"
 echo "CA 证书       : 留空"
 echo "==================================================="
+echo "移动网络兼容：安装 strongSwan VPN Client，导入 $PROFILE_FILE（IKEv2/EAP，UDP 封装）"
 echo
 warn "云端安全组必须放行：UDP 500、UDP 4500、ESP（IP 协议号 50）"
 warn "Lightsail 的 IPv4 与 IPv6 防火墙是两套，都要加“所有协议/全部”规则"
@@ -421,3 +516,4 @@ echo "验证命令："
 echo "  sudo swanctl --list-sas"
 echo "  sudo cat /proc/net/nf_conntrack | grep -E '10.49.0.1|fd00:dead'"
 echo "  journalctl -u $STRONGSWAN_SVC -f"
+
