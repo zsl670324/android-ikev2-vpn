@@ -162,6 +162,10 @@ cat > /etc/sysctl.d/99-ikev2-vpn.conf <<EOF
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
 net.ipv6.conf.default.forwarding = 1
+# 开启转发后内核会自动把 accept_ra 置 0，导致实例拿不到 SLAAC 全局 IPv6 地址。
+# 设为 2 表示转发开启时仍接受路由通告，避免重装后 IPv6 消失。
+net.ipv6.conf.all.accept_ra = 2
+net.ipv6.conf.default.accept_ra = 2
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.all.accept_redirects = 0
 EOF
