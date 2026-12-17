@@ -96,7 +96,18 @@ PUBLIC4="${PUBLIC4:-}"
 [ -n "$PUBLIC4" ] || PUBLIC4="$LOCAL4"
 
 SERVER_ID="${SERVER_ID:-$PUBLIC4}"
-PSK="${PSK:-$(openssl rand -hex 32)}"
+
+# 重跑安装时默认沿用已有 PSK，避免手机上已配置的密钥失效。
+# 想强制换密钥时显式传 PSK=xxx 即可。
+PSK="${PSK:-}"
+if [ -z "$PSK" ]; then
+  for f in /etc/swanctl/swanctl.conf /etc/strongswan/swanctl/swanctl.conf; do
+    [ -f "$f" ] || continue
+    PSK=$(sed -n 's/^[[:space:]]*secret[[:space:]]*=[[:space:]]*//p' "$f" | head -1)
+    [ -n "$PSK" ] && break
+  done
+fi
+[ -n "$PSK" ] || PSK=$(openssl rand -hex 32)
 
 if [ "$NO_IPV6" = "1" ] || [ -z "${LOCAL6:-}" ]; then
   IPV6=0
