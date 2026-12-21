@@ -145,8 +145,16 @@ else
   case "$PKG" in
     apt)
       apt-get update -qq
-      apt-get install -y -qq strongswan libcharon-extra-plugins \
-        libstrongswan-extra-plugins nftables openssl curl >/dev/null ;;
+      # charon-systemd 提供 strongswan.service（swanctl 后端）；
+      # 必须同时装，且用 --force-confold 避免 swanctl.conf 交互提示卡住安装。
+      apt-get install -y -qq \
+        -o Dpkg::Options::="--force-confold" \
+        strongswan strongswan-swanctl charon-systemd \
+        libcharon-extra-plugins libstrongswan-extra-plugins \
+        nftables openssl curl >/dev/null
+      dpkg --configure -a --force-confold >/dev/null 2>&1 || true
+      # 禁用旧的 starter 服务，避免占用 500/4500 且不加载 swanctl.conf
+      systemctl disable --now strongswan-starter.service >/dev/null 2>&1 || true ;;
     dnf|yum)
       command -v dnf >/dev/null 2>&1 && dnf install -y epel-release >/dev/null 2>&1 \
         || yum install -y epel-release >/dev/null 2>&1 || true
@@ -516,4 +524,3 @@ echo "验证命令："
 echo "  sudo swanctl --list-sas"
 echo "  sudo cat /proc/net/nf_conntrack | grep -E '10.49.0.1|fd00:dead'"
 echo "  journalctl -u $STRONGSWAN_SVC -f"
-
