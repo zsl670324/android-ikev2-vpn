@@ -116,6 +116,17 @@ sudo nft list ruleset                                        # 防火墙规则
 
 MIT
 
+## iOS 客户端（系统原生 VPN，无需 App）
+
+安装脚本会同时生成 `/root/huxiao-ikev2-ios.mobileconfig`（IKEv2/EAP，含服务器证书和账号）。
+
+安装步骤：
+1. 把 `.mobileconfig` 传到 iPhone（AirDrop / 邮件附件 / 文件 App）
+2. 点击文件 → 系统弹出"安装描述文件" → 输入锁屏密码确认
+3. 安装后：设置 → 通用 → VPN → 会出现 "IKEv2 VPN" → 打开连接
+
+描述文件内含明文密码，请妥善保管，不要外传。
+
 ## 卸载
 
 ```bash
