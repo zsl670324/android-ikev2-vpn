@@ -578,11 +578,11 @@ log "strongSwan Android 导入文件已生成：$PROFILE_FILE（含凭据，请�
 
 # 生成 iOS 系统原生 VPN 可导入的 .mobileconfig 描述文件（IKEv2/EAP + 服务器证书）
 IOS_PROFILE="${IOS_PROFILE:-/root/huxiao-ikev2-ios.mobileconfig}"
-IOS_PAYLOAD_CERT=$(openssl base64 -A -in "$EAP_CERT")   # 证书再去一次 base64（放入 <data>）
+# 证书取 DER 部分的 base64（iOS <data> 需要 DER，不是整个 PEM）
+IOS_PAYLOAD_CERT=$(openssl x509 -in "$EAP_CERT" -outform DER 2>/dev/null | base64 -w0)
 IOS_ID1=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID2=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID3=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
-IOS_ID4=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 umask 077
 cat > "$IOS_PROFILE" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -672,14 +672,6 @@ ${IOS_PAYLOAD_CERT}
         <string>Configures IKEv2 VPN</string>
         <key>PayloadDisplayName</key>
         <string>IKEv2 VPN (${SERVER_ID})</string>
-        <key>PayloadIdentifier</key>
-        <string>com.huxiao.ikev2.vpn.${IOS_ID2}</string>
-        <key>PayloadType</key>
-        <string>com.apple.vpn.managed</string>
-        <key>PayloadUUID</key>
-        <string>${IOS_ID2}</string>
-        <key>PayloadVersion</key>
-        <integer>1</integer>
         <key>UserAuthenticationMethod</key>
         <dict>
           <key>AuthMethod</key>
@@ -693,21 +685,23 @@ ${IOS_PAYLOAD_CERT}
         <string>IKEv2</string>
       </dict>
       <key>PayloadDisplayName</key>
-      <string>IKEv2 VPN</string>
+      <string>IKEv2 VPN (${SERVER_ID})</string>
       <key>PayloadIdentifier</key>
-      <string>com.huxiao.ikev2.vpnconfig.${IOS_ID3}</string>
+      <string>com.huxiao.ikev2.vpn.${IOS_ID2}</string>
       <key>PayloadType</key>
-      <string>Configuration</string>
+      <string>com.apple.vpn.managed</string>
       <key>PayloadUUID</key>
-      <string>${IOS_ID3}</string>
+      <string>${IOS_ID2}</string>
       <key>PayloadVersion</key>
       <integer>1</integer>
+      <key>VPNType</key>
+      <string>IKEv2</string>
     </dict>
   </array>
   <key>PayloadDisplayName</key>
   <string>Huxiao IKEv2 VPN</string>
   <key>PayloadIdentifier</key>
-  <string>com.huxiao.ikev2.${IOS_ID4}</string>
+  <string>com.huxiao.ikev2.${IOS_ID3}</string>
   <key>PayloadOrganization</key>
   <string>Huxiao</string>
   <key>PayloadRemovalDisallowed</key>
@@ -715,7 +709,7 @@ ${IOS_PAYLOAD_CERT}
   <key>PayloadType</key>
   <string>Configuration</string>
   <key>PayloadUUID</key>
-  <string>${IOS_ID4}</string>
+  <string>${IOS_ID3}</string>
   <key>PayloadVersion</key>
   <integer>1</integer>
 </dict>
