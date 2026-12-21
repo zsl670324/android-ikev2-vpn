@@ -593,6 +593,8 @@ cat > "$IOS_PROFILE" <<EOF
   <string>Huxiao IKEv2 VPN</string>
   <key>PayloadIdentifier</key>
   <string>com.huxiao.ikev2.${IOS_ID1}</string>
+  <key>PayloadUUID</key>
+  <string>${IOS_ID1}</string>
   <key>PayloadOrganization</key>
   <string>Huxiao</string>
   <key>PayloadType</key>
@@ -630,6 +632,10 @@ cat > "$IOS_PROFILE" <<EOF
         <string>${EAP_ID}</string>
         <key>AuthPassword</key>
         <string>${EAP_PASSWORD}</string>
+        <key>ServerCertificateIssuerCommonName</key>
+        <string>${SERVER_ID}</string>
+        <key>ServerCertificateCommonName</key>
+        <string>${SERVER_ID}</string>
         <key>DisableMOBIKE</key>
         <integer>0</integer>
         <key>DisableRedirect</key>
@@ -639,20 +645,20 @@ cat > "$IOS_PROFILE" <<EOF
         <key>IKESecurityAssociationParameters</key>
         <dict>
           <key>EncryptionAlgorithm</key>
-          <string>AES-256</string>
+          <string>AES-128</string>
           <key>IntegrityAlgorithm</key>
           <string>SHA2-256</string>
           <key>DiffieHellmanGroup</key>
-          <integer>14</integer>
+          <integer>19</integer>
         </dict>
         <key>ChildSecurityAssociationParameters</key>
         <dict>
           <key>EncryptionAlgorithm</key>
-          <string>AES-256</string>
+          <string>AES-128</string>
           <key>IntegrityAlgorithm</key>
           <string>SHA2-256</string>
           <key>DiffieHellmanGroup</key>
-          <integer>14</integer>
+          <integer>19</integer>
         </dict>
       </dict>
     </dict>
