@@ -243,17 +243,32 @@ LOCAL6=$(ip -6 addr show dev "$IFACE" | awk '/inet6 / && $2 !~ /^fe80/ && /scope
 
 # 确保网卡能拿到 SLAAC 全局 IPv6：开着转发时内核默认把 accept_ra 置 0，
 # 会导致实例只有 link-local 地址，进而漏掉 IPv6 连接（手机走 IPv6 就连不上）。
+# 注意：不要用 down/up 网卡来触发 RA——那会短暂中断网络，SSH 登录会直接断开。
+# 这里只设 accept_ra=2 并等待内核接收路由通告；若仍无地址，提示用户用静态地址兜底。
 if [ -z "${LOCAL6:-}" ] && [ "$NO_IPV6" != "1" ]; then
   sysctl -w net.ipv6.conf.all.accept_ra=2 \
           net.ipv6.conf.default.accept_ra=2 \
           "net.ipv6.conf.${IFACE}.accept_ra=2" >/dev/null 2>&1 || true
-  # 主动 down/up 触发路由通告（短暂无网络，但安装阶段可接受）
-  ip link set "$IFACE" down 2>/dev/null || true
-  sleep 1
-  ip link set "$IFACE" up 2>/dev/null || true
-  sleep 6
+  # 等待最多 10 秒让内核收 RA 完成 SLAAC（不中断网络）
+  for _i in 1 2 3 4 5; do
+    sleep 2
+    LOCAL6=$(ip -6 addr show dev "$IFACE" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ && /scope global/ {split($2,a,"/");print a[1];exit}')
+    [ -n "${LOCAL6:-}" ] && break
+  done
+  if [ -n "${LOCAL6:-}" ]; then
+    log "已通过 RA 获取 IPv6：$LOCAL6"
+  else
+    warn "未自动获取到全局 IPv6（accept_ra 已设为 2）。"
+    warn "若云控制台确认已分配 IPv6，可手动补：ip -6 addr add <你的IPv6>/128 dev $IFACE"
+    warn "或设置 PUBLIC6=你的IPv6 重新运行；否则用 NO_IPV6=1 只启用 IPv4。"
+  fi
+fi
+# 显式 PUBLIC6 兜底（RA 未自动获取时）
+if [ -z "${LOCAL6:-}" ] && [ -n "${PUBLIC6:-}" ] && [ "$NO_IPV6" != "1" ]; then
+  ip -6 addr add "${PUBLIC6}/128" dev "$IFACE" >/dev/null 2>&1 || true
+  sleep 2
   LOCAL6=$(ip -6 addr show dev "$IFACE" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ && /scope global/ {split($2,a,"/");print a[1];exit}')
-  [ -n "${LOCAL6:-}" ] && log "已通过 RA 获取 IPv6：$LOCAL6"
+  [ -n "${LOCAL6:-}" ] && log "已用 PUBLIC6 补上 IPv6：$LOCAL6"
 fi
 
 PUBLIC4="${PUBLIC4:-}"
