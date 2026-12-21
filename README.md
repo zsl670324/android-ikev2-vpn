@@ -115,3 +115,12 @@ sudo nft list ruleset                                        # 防火墙规则
 ## License
 
 MIT
+
+## 卸载
+
+```bash
+bash ikev2-install.sh uninstall              # 卸载配置，保留软件包，自动备份凭据
+PURGE_PKGS=1 bash ikev2-install.sh uninstall  # 连软件包一起卸载
+```
+
+卸载会停止服务、清除配置与证书、恢复 sysctl 与防火墙（保留 SSH），并把凭据备份到 `/root/ikev2-backup-<时间戳>/`，方便以后重装沿用 PSK。
