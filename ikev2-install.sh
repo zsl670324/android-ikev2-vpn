@@ -45,6 +45,153 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || die "请用 root 运行（sudo -i 后执行）"
 command -v ip >/dev/null 2>&1 || die "缺少 ip 命令（iproute2）"
 
+# ==================== 卸载 ====================
+do_uninstall() {
+  local purge_pkgs="${PURGE_PKGS:-0}"
+  log "开始卸载 IKEv2 VPN 配置..."
+
+  # 卸载路径需要包管理器信息（主流程的识别在后面，这里提前探测）
+  if [ -f /etc/os-release ]; then
+    . /etc/os-release
+    local _dl _il
+    _dl="$(printf '%s' "${ID:-}" | tr 'A-Z' 'a-z')"
+    _il="$(printf '%s' "${ID_LIKE:-}" | tr 'A-Z' 'a-z')"
+    case "$_dl" in
+      debian|ubuntu|linuxmint|raspbian|kali|pop|elementary|zorin|neon) PKG=apt ;;
+      rhel|centos|rocky|almalinux|fedora|ol|oracle|scientific|cloudlinux) PKG=dnf ;;
+      arch|manjaro|endeavouros|artix) PKG=pacman ;;
+      opensuse|sles|suse|tumbleweed) PKG=zypper ;;
+      alpine) PKG=apk ;;
+      *) case "$_il" in
+           *debian*|*ubuntu*) PKG=apt ;;
+           *rhel*|*fedora*|*centos*) PKG=dnf ;;
+           *arch*) PKG=pacman ;;
+           *suse*) PKG=zypper ;;
+         esac ;;
+    esac
+  fi
+  command -v apt-get >/dev/null 2>&1 && [ "${PKG:-}" = unknown ] && PKG=apt
+  command -v dnf >/dev/null 2>&1 && [ "${PKG:-}" = unknown ] && PKG=dnf
+  command -v yum >/dev/null 2>&1 && [ "${PKG:-}" = unknown ] && PKG=yum
+  : "${PKG:=unknown}"
+
+  # 1. 终止所有 SA 并停止服务
+  if command -v swanctl >/dev/null 2>&1; then
+    for id in $(swanctl --list-sas 2>/dev/null | grep -oE '#[0-9]+' | tr -d '#' | sort -u); do
+      swanctl --terminate --ike-id "$id" >/dev/null 2>&1 || true
+    done
+    swanctl --flush-certs >/dev/null 2>&1 || true
+  fi
+  for svc in strongswan strongswan-swanctl strongswan-starter charon-systemd strongswan.service; do
+    systemctl stop "$svc" >/dev/null 2>&1 || true
+    systemctl disable "$svc" >/dev/null 2>&1 || true
+  done
+  if command -v rc-service >/dev/null 2>&1; then
+    rc-service strongswan stop >/dev/null 2>&1 || true
+    rc-update del strongswan default >/dev/null 2>&1 || true
+    rc-service nftables stop >/dev/null 2>&1 || true
+    rc-update del nftables default >/dev/null 2>&1 || true
+  fi
+  log "服务已停止并取消开机自启"
+
+  # 2. 备份凭据（重装时可沿用 PSK）
+  local backup_dir="/root/ikev2-backup-$(date +%Y%m%d%H%M%S)"
+  mkdir -p "$backup_dir"
+  for f in /etc/swanctl/swanctl.conf /etc/strongswan/swanctl/swanctl.conf /root/huxiao-ikev2-udp.sswan; do
+    [ -f "$f" ] && cp -a "$f" "$backup_dir/" 2>/dev/null || true
+  done
+  [ -d "$backup_dir" ] && [ "$(ls -A "$backup_dir")" ] && log "配置已备份到 $backup_dir"
+
+  # 3. 删除 strongSwan 配置与凭据
+  rm -f /etc/swanctl/swanctl.conf /etc/strongswan/swanctl/swanctl.conf
+  rm -rf /etc/swanctl/conf.d /etc/swanctl/private /etc/swanctl/certs \
+         /etc/swanctl/x509 /etc/swanctl/x509ca /etc/swanctl/crls \
+         /etc/swanctl/ecdsa /etc/swanctl/pubkey /etc/swanctl/rsa 2>/dev/null || true
+  rm -rf /etc/strongswan/swanctl 2>/dev/null || true
+  rm -f /root/huxiao-ikev2-udp.sswan /root/ikev2-ca.crt
+  mkdir -p /etc/swanctl/private /etc/swanctl/x509
+  chmod 700 /etc/swanctl/private
+  rm -f /etc/strongswan.d/charon/zz-disable-unused.conf
+  log "strongSwan 配置、证书与导入文件已清除"
+
+  # 4. 恢复 sysctl（删除本脚本添加的配置并撤销运行时值）
+  rm -f /etc/sysctl.d/99-ikev2-vpn.conf
+  sysctl -w net.ipv4.ip_forward=0 \
+         net.ipv6.conf.all.forwarding=0 \
+         net.ipv6.conf.default.forwarding=0 \
+         net.ipv6.conf.all.accept_ra=1 \
+         net.ipv6.conf.default.accept_ra=1 >/dev/null 2>&1 || true
+  # 按实际网卡恢复 RA
+  local _iface
+  _iface=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}')
+  [ -n "$_iface" ] && sysctl -w "net.ipv6.conf.${_iface}.accept_ra=1" >/dev/null 2>&1 || true
+  log "sysctl 已恢复"
+
+  # 5. 恢复防火墙：移除本脚本的规则，保留 SSH
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet filter >/dev/null 2>&1 || true
+    nft delete table ip nat >/dev/null 2>&1 || true
+    nft delete table ip6 nat >/dev/null 2>&1 || true
+    nft delete table inet mangle >/dev/null 2>&1 || true
+    # 恢复一个只放行 SSH/loopback/已建立连接的最小安全规则，避免卸载后裸奔
+    cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+table inet filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iif lo accept
+        ct state established,related accept
+        tcp dport 22 accept
+        ip protocol icmp accept
+        ip6 nexthdr icmpv6 accept
+    }
+}
+EOF
+    nft -f /etc/nftables.conf >/dev/null 2>&1 || true
+    log "nftables 已恢复（仅保留 SSH 与基础规则）"
+  fi
+  if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+    firewall-cmd --permanent --remove-service=ipsec >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
+  if command -v ufw >/dev/null 2>&1; then
+    ufw delete allow 500/udp >/dev/null 2>&1 || true
+    ufw delete allow 4500/udp >/dev/null 2>&1 || true
+    ufw delete allow proto esp >/dev/null 2>&1 || true
+  fi
+
+  # 6. 可选卸载软件包
+  if [ "$purge_pkgs" = "1" ]; then
+    export DEBIAN_FRONTEND=noninteractive
+    case "$PKG" in
+      apt)
+        apt-get purge -y -qq strongswan strongswan-swanctl charon-systemd \
+          strongswan-starter strongswan-charon libstrongswan libcharon-extra-plugins \
+          libstrongswan-extra-plugins >/dev/null 2>&1 || true
+        apt-get autoremove -y -qq >/dev/null 2>&1 || true ;;
+      dnf|yum)
+        (command -v dnf >/dev/null 2>&1 && dnf remove -y strongswan strongswan-swanctl charon-systemd || yum remove -y strongswan) >/dev/null 2>&1 || true ;;
+      pacman) pacman -Rns --noconfirm strongswan >/dev/null 2>&1 || true ;;
+      zypper) zypper --non-interactive remove strongswan >/dev/null 2>&1 || true ;;
+      apk) apk del strongswan strongswan-swanctl >/dev/null 2>&1 || true ;;
+    esac
+    log "strongSwan 软件包已卸载"
+  else
+    warn "未卸载软件包（如需卸载：PURGE_PKGS=1 bash $0 uninstall）"
+  fi
+
+  echo
+  echo "==================== 卸载完成 ===================="
+  echo "配置备份目录 : $backup_dir"
+  echo "如需恢复     : 先用备份恢复 swanctl.conf，再重新运行本脚本安装"
+  echo "==============================================="
+  exit 0
+}
+
+case "${1:-}" in
+  uninstall|remove) do_uninstall ;;
+esac
+
 # ==================== 1. 发行版识别 ====================
 DISTRO="unknown"
 PKG="unknown"
