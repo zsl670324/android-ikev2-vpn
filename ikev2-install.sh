@@ -97,7 +97,7 @@ do_uninstall() {
   # 2. 备份凭据（重装时可沿用 PSK）
   local backup_dir="/root/ikev2-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$backup_dir"
-  for f in /etc/swanctl/swanctl.conf /etc/strongswan/swanctl/swanctl.conf /root/huxiao-ikev2-udp.sswan; do
+  for f in /etc/swanctl/swanctl.conf /etc/strongswan/swanctl/swanctl.conf /root/huxiao-ikev2-udp.sswan /root/huxiao-ikev2-ios.mobileconfig; do
     [ -f "$f" ] && cp -a "$f" "$backup_dir/" 2>/dev/null || true
   done
   [ -d "$backup_dir" ] && [ "$(ls -A "$backup_dir")" ] && log "配置已备份到 $backup_dir"
@@ -108,7 +108,7 @@ do_uninstall() {
          /etc/swanctl/x509 /etc/swanctl/x509ca /etc/swanctl/crls \
          /etc/swanctl/ecdsa /etc/swanctl/pubkey /etc/swanctl/rsa 2>/dev/null || true
   rm -rf /etc/strongswan/swanctl 2>/dev/null || true
-  rm -f /root/huxiao-ikev2-udp.sswan /root/ikev2-ca.crt
+  rm -f /root/huxiao-ikev2-udp.sswan /root/huxiao-ikev2-ios.mobileconfig /root/ikev2-ca.crt
   mkdir -p /etc/swanctl/private /etc/swanctl/x509
   chmod 700 /etc/swanctl/private
   rm -f /etc/strongswan.d/charon/zz-disable-unused.conf
@@ -576,6 +576,154 @@ EOF
 chmod 600 "$PROFILE_FILE"
 log "strongSwan Android 导入文件已生成：$PROFILE_FILE（含凭据，请妥善保管）"
 
+# 生成 iOS 系统原生 VPN 可导入的 .mobileconfig 描述文件（IKEv2/EAP + 服务器证书）
+IOS_PROFILE="${IOS_PROFILE:-/root/huxiao-ikev2-ios.mobileconfig}"
+IOS_PAYLOAD_CERT=$(openssl base64 -A -in "$EAP_CERT")   # 证书再去一次 base64（放入 <data>）
+IOS_ID1=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
+IOS_ID2=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
+IOS_ID3=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
+IOS_ID4=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
+umask 077
+cat > "$IOS_PROFILE" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadContent</key>
+      <data>
+${IOS_PAYLOAD_CERT}
+      </data>
+      <key>PayloadDisplayName</key>
+      <string>IKEv2 Server Certificate</string>
+      <key>PayloadIdentifier</key>
+      <string>com.huxiao.ikev2.cert.${IOS_ID1}</string>
+      <key>PayloadType</key>
+      <string>com.apple.security.pkcs1</string>
+      <key>PayloadUUID</key>
+      <string>${IOS_ID1}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+    <dict>
+      <key>PayloadContent</key>
+      <dict>
+        <key>IKEv2</key>
+        <dict>
+          <key>AuthenticationMethod</key>
+          <string>UsernamePassword</string>
+          <key>ChildSecurityAssociationParameters</key>
+          <dict>
+            <key>EncryptionAlgorithm</key>
+            <string>AES-256-GCM</string>
+            <key>IntegrityAlgorithm</key>
+            <string>SHA2-256</string>
+            <key>DiffieHellmanGroup</key>
+            <integer>14</integer>
+            <key>LifeTimeInMinutes</key>
+            <integer>60</integer>
+          </dict>
+          <key>DeadPeerDetectionRate</key>
+          <string>Medium</string>
+          <key>DisableMOBIKE</key>
+          <integer>0</integer>
+          <key>DisableRedirect</key>
+          <integer>1</integer>
+          <key>EnableCertificateRevocationCheck</key>
+          <integer>0</integer>
+          <key>EnablePFS</key>
+          <integer>1</integer>
+          <key>ExtendedAuthEnabled</key>
+          <integer>0</integer>
+          <key>IKESecurityAssociationParameters</key>
+          <dict>
+            <key>EncryptionAlgorithm</key>
+            <string>AES-256-GCM</string>
+            <key>IntegrityAlgorithm</key>
+            <string>SHA2-256</string>
+            <key>DiffieHellmanGroup</key>
+            <integer>14</integer>
+            <key>LifeTimeInMinutes</key>
+            <integer>1440</integer>
+          </dict>
+          <key>LocalIdentifier</key>
+          <string>${EAP_ID}</string>
+          <key>OnDemandEnabled</key>
+          <integer>0</integer>
+          <key>PromptForVPNCredentials</key>
+          <false/>
+          <key>RemoteAddress</key>
+          <string>${SERVER_ID}</string>
+          <key>RemoteIdentifier</key>
+          <string>${SERVER_ID}</string>
+          <key>ServerCertificateIssuerCommonName</key>
+          <string>${SERVER_ID}</string>
+          <key>UseConfigurationAttributeInternalIPSubnet</key>
+          <integer>0</integer>
+        </dict>
+        <key>IPv4</key>
+        <dict>
+          <key>OverridePrimary</key>
+          <integer>1</integer>
+        </dict>
+        <key>PayloadDescription</key>
+        <string>Configures IKEv2 VPN</string>
+        <key>PayloadDisplayName</key>
+        <string>IKEv2 VPN (${SERVER_ID})</string>
+        <key>PayloadIdentifier</key>
+        <string>com.huxiao.ikev2.vpn.${IOS_ID2}</string>
+        <key>PayloadType</key>
+        <string>com.apple.vpn.managed</string>
+        <key>PayloadUUID</key>
+        <string>${IOS_ID2}</string>
+        <key>PayloadVersion</key>
+        <integer>1</integer>
+        <key>UserAuthenticationMethod</key>
+        <dict>
+          <key>AuthMethod</key>
+          <string>UsernamePassword</string>
+          <key>Password</key>
+          <string>${EAP_PASSWORD}</string>
+          <key>Username</key>
+          <string>${EAP_ID}</string>
+        </dict>
+        <key>VPNType</key>
+        <string>IKEv2</string>
+      </dict>
+      <key>PayloadDisplayName</key>
+      <string>IKEv2 VPN</string>
+      <key>PayloadIdentifier</key>
+      <string>com.huxiao.ikev2.vpnconfig.${IOS_ID3}</string>
+      <key>PayloadType</key>
+      <string>Configuration</string>
+      <key>PayloadUUID</key>
+      <string>${IOS_ID3}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDisplayName</key>
+  <string>Huxiao IKEv2 VPN</string>
+  <key>PayloadIdentifier</key>
+  <string>com.huxiao.ikev2.${IOS_ID4}</string>
+  <key>PayloadOrganization</key>
+  <string>Huxiao</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>${IOS_ID4}</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+EOF
+chmod 600 "$IOS_PROFILE"
+log "iOS 描述文件已生成：$IOS_PROFILE（含凭据，请妥善保管）"
+
 # ==================== 8. 防火墙 ====================
 MANGLE4="        ip saddr $POOL4 tcp flags syn tcp option maxseg size set $MSS
         ip daddr $POOL4 tcp flags syn tcp option maxseg size set $MSS"
@@ -697,6 +845,7 @@ echo "用户名/密码   : 留空"
 echo "CA 证书       : 留空"
 echo "==================================================="
 echo "移动网络兼容：安装 strongSwan VPN Client，导入 $PROFILE_FILE（IKEv2/EAP，UDP 封装）"
+echo "iOS 用户     ：把 $IOS_PROFILE 传到 iPhone，点击安装描述文件（IKEv2/EAP）"
 echo
 warn "云端安全组必须放行：UDP 500、UDP 4500、ESP（IP 协议号 50）"
 warn "Lightsail 的 IPv4 与 IPv6 防火墙是两套，都要加“所有协议/全部”规则"
