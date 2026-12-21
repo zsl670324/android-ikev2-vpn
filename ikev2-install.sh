@@ -578,8 +578,8 @@ log "strongSwan Android 导入文件已生成：$PROFILE_FILE（含凭据，请�
 
 # 生成 iOS 系统原生 VPN 可导入的 .mobileconfig 描述文件（IKEv2/EAP + 服务器证书）
 IOS_PROFILE="${IOS_PROFILE:-/root/huxiao-ikev2-ios.mobileconfig}"
-# 证书取 DER 部分的 base64（iOS <data> 需要 DER，不是整个 PEM）
-IOS_PAYLOAD_CERT=$(openssl x509 -in "$EAP_CERT" -outform DER 2>/dev/null | base64 -w0)
+# 证书用完整 PEM 文本的 base64（Apple 模板 com.apple.security.root 接受此格式）
+IOS_PAYLOAD_CERT=$(openssl base64 -A -in "$EAP_CERT")
 IOS_ID1=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID2=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID3=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
@@ -589,129 +589,88 @@ cat > "$IOS_PROFILE" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>PayloadDisplayName</key>
+  <string>Huxiao IKEv2 VPN</string>
+  <key>PayloadIdentifier</key>
+  <string>com.huxiao.ikev2.${IOS_ID1}</string>
+  <key>PayloadOrganization</key>
+  <string>Huxiao</string>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
   <key>PayloadContent</key>
   <array>
     <dict>
+      <key>PayloadIdentifier</key>
+      <string>com.huxiao.ikev2.vpn.${IOS_ID2}</string>
+      <key>PayloadUUID</key>
+      <string>${IOS_ID2}</string>
+      <key>PayloadType</key>
+      <string>com.apple.vpn.managed</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>UserDefinedName</key>
+      <string>IKEv2 VPN (${SERVER_ID})</string>
+      <key>VPNType</key>
+      <string>IKEv2</string>
+      <key>IKEv2</key>
+      <dict>
+        <key>RemoteAddress</key>
+        <string>${SERVER_ID}</string>
+        <key>RemoteIdentifier</key>
+        <string>${SERVER_ID}</string>
+        <key>LocalIdentifier</key>
+        <string>${EAP_ID}</string>
+        <key>AuthenticationMethod</key>
+        <string>Certificate</string>
+        <key>ExtendedAuthEnabled</key>
+        <integer>1</integer>
+        <key>AuthName</key>
+        <string>${EAP_ID}</string>
+        <key>AuthPassword</key>
+        <string>${EAP_PASSWORD}</string>
+        <key>DisableMOBIKE</key>
+        <integer>0</integer>
+        <key>DisableRedirect</key>
+        <integer>0</integer>
+        <key>EnableCertificateRevocationCheck</key>
+        <integer>0</integer>
+        <key>IKESecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-256</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>14</integer>
+        </dict>
+        <key>ChildSecurityAssociationParameters</key>
+        <dict>
+          <key>EncryptionAlgorithm</key>
+          <string>AES-256</string>
+          <key>IntegrityAlgorithm</key>
+          <string>SHA2-256</string>
+          <key>DiffieHellmanGroup</key>
+          <integer>14</integer>
+        </dict>
+      </dict>
+    </dict>
+    <dict>
+      <key>PayloadIdentifier</key>
+      <string>com.huxiao.ikev2.cert.${IOS_ID3}</string>
+      <key>PayloadUUID</key>
+      <string>${IOS_ID3}</string>
+      <key>PayloadType</key>
+      <string>com.apple.security.root</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
       <key>PayloadContent</key>
       <data>
 ${IOS_PAYLOAD_CERT}
       </data>
-      <key>PayloadDisplayName</key>
-      <string>IKEv2 Server Certificate</string>
-      <key>PayloadIdentifier</key>
-      <string>com.huxiao.ikev2.cert.${IOS_ID1}</string>
-      <key>PayloadType</key>
-      <string>com.apple.security.pkcs1</string>
-      <key>PayloadUUID</key>
-      <string>${IOS_ID1}</string>
-      <key>PayloadVersion</key>
-      <integer>1</integer>
-    </dict>
-    <dict>
-      <key>PayloadContent</key>
-      <dict>
-        <key>IKEv2</key>
-        <dict>
-          <key>AuthenticationMethod</key>
-          <string>UsernamePassword</string>
-          <key>ChildSecurityAssociationParameters</key>
-          <dict>
-            <key>EncryptionAlgorithm</key>
-            <string>AES-256-GCM</string>
-            <key>IntegrityAlgorithm</key>
-            <string>SHA2-256</string>
-            <key>DiffieHellmanGroup</key>
-            <integer>14</integer>
-            <key>LifeTimeInMinutes</key>
-            <integer>60</integer>
-          </dict>
-          <key>DeadPeerDetectionRate</key>
-          <string>Medium</string>
-          <key>DisableMOBIKE</key>
-          <integer>0</integer>
-          <key>DisableRedirect</key>
-          <integer>1</integer>
-          <key>EnableCertificateRevocationCheck</key>
-          <integer>0</integer>
-          <key>EnablePFS</key>
-          <integer>1</integer>
-          <key>ExtendedAuthEnabled</key>
-          <integer>0</integer>
-          <key>IKESecurityAssociationParameters</key>
-          <dict>
-            <key>EncryptionAlgorithm</key>
-            <string>AES-256-GCM</string>
-            <key>IntegrityAlgorithm</key>
-            <string>SHA2-256</string>
-            <key>DiffieHellmanGroup</key>
-            <integer>14</integer>
-            <key>LifeTimeInMinutes</key>
-            <integer>1440</integer>
-          </dict>
-          <key>LocalIdentifier</key>
-          <string>${EAP_ID}</string>
-          <key>OnDemandEnabled</key>
-          <integer>0</integer>
-          <key>PromptForVPNCredentials</key>
-          <false/>
-          <key>RemoteAddress</key>
-          <string>${SERVER_ID}</string>
-          <key>RemoteIdentifier</key>
-          <string>${SERVER_ID}</string>
-          <key>ServerCertificateIssuerCommonName</key>
-          <string>${SERVER_ID}</string>
-          <key>UseConfigurationAttributeInternalIPSubnet</key>
-          <integer>0</integer>
-        </dict>
-        <key>IPv4</key>
-        <dict>
-          <key>OverridePrimary</key>
-          <integer>1</integer>
-        </dict>
-        <key>PayloadDescription</key>
-        <string>Configures IKEv2 VPN</string>
-        <key>PayloadDisplayName</key>
-        <string>IKEv2 VPN (${SERVER_ID})</string>
-        <key>UserAuthenticationMethod</key>
-        <dict>
-          <key>AuthMethod</key>
-          <string>UsernamePassword</string>
-          <key>Password</key>
-          <string>${EAP_PASSWORD}</string>
-          <key>Username</key>
-          <string>${EAP_ID}</string>
-        </dict>
-        <key>VPNType</key>
-        <string>IKEv2</string>
-      </dict>
-      <key>PayloadDisplayName</key>
-      <string>IKEv2 VPN (${SERVER_ID})</string>
-      <key>PayloadIdentifier</key>
-      <string>com.huxiao.ikev2.vpn.${IOS_ID2}</string>
-      <key>PayloadType</key>
-      <string>com.apple.vpn.managed</string>
-      <key>PayloadUUID</key>
-      <string>${IOS_ID2}</string>
-      <key>PayloadVersion</key>
-      <integer>1</integer>
-      <key>VPNType</key>
-      <string>IKEv2</string>
     </dict>
   </array>
-  <key>PayloadDisplayName</key>
-  <string>Huxiao IKEv2 VPN</string>
-  <key>PayloadIdentifier</key>
-  <string>com.huxiao.ikev2.${IOS_ID3}</string>
-  <key>PayloadOrganization</key>
-  <string>Huxiao</string>
-  <key>PayloadRemovalDisallowed</key>
-  <false/>
-  <key>PayloadType</key>
-  <string>Configuration</string>
-  <key>PayloadUUID</key>
-  <string>${IOS_ID3}</string>
-  <key>PayloadVersion</key>
-  <integer>1</integer>
 </dict>
 </plist>
 EOF
