@@ -239,7 +239,22 @@ log "包管理器    : $PKG"
 IFACE=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}')
 [ -n "${IFACE:-}" ] || die "无法探测默认路由网卡"
 LOCAL4=$(ip -4 addr show dev "$IFACE" | awk '/inet /{split($2,a,"/");print a[1];exit}')
-LOCAL6=$(ip -6 addr show dev "$IFACE" | awk '/inet6 / && $2 !~ /^fe80/ {split($2,a,"/");print a[1];exit}')
+LOCAL6=$(ip -6 addr show dev "$IFACE" | awk '/inet6 / && $2 !~ /^fe80/ && /scope global/ {split($2,a,"/");print a[1];exit}')
+
+# 确保网卡能拿到 SLAAC 全局 IPv6：开着转发时内核默认把 accept_ra 置 0，
+# 会导致实例只有 link-local 地址，进而漏掉 IPv6 连接（手机走 IPv6 就连不上）。
+if [ -z "${LOCAL6:-}" ] && [ "$NO_IPV6" != "1" ]; then
+  sysctl -w net.ipv6.conf.all.accept_ra=2 \
+          net.ipv6.conf.default.accept_ra=2 \
+          "net.ipv6.conf.${IFACE}.accept_ra=2" >/dev/null 2>&1 || true
+  # 主动 down/up 触发路由通告（短暂无网络，但安装阶段可接受）
+  ip link set "$IFACE" down 2>/dev/null || true
+  sleep 1
+  ip link set "$IFACE" up 2>/dev/null || true
+  sleep 6
+  LOCAL6=$(ip -6 addr show dev "$IFACE" 2>/dev/null | awk '/inet6 / && $2 !~ /^fe80/ && /scope global/ {split($2,a,"/");print a[1];exit}')
+  [ -n "${LOCAL6:-}" ] && log "已通过 RA 获取 IPv6：$LOCAL6"
+fi
 
 PUBLIC4="${PUBLIC4:-}"
 [ -n "$PUBLIC4" ] || PUBLIC4=$(curl -4 -s -m 5 https://api.ipify.org 2>/dev/null || true)
@@ -346,6 +361,11 @@ net.ipv6.conf.default.accept_ra = 2
 net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.all.accept_redirects = 0
 EOF
+# 还要针对具体网卡设置（all/default 对已存在的网卡不生效）
+if [ -n "${IFACE:-}" ]; then
+  grep -q "net.ipv6.conf.${IFACE}.accept_ra" /etc/sysctl.d/99-ikev2-vpn.conf || \
+    echo "net.ipv6.conf.${IFACE}.accept_ra = 2" >> /etc/sysctl.d/99-ikev2-vpn.conf
+fi
 sysctl -p /etc/sysctl.d/99-ikev2-vpn.conf >/dev/null 2>&1 || true
 log "sysctl 已写入"
 
