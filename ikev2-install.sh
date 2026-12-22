@@ -611,6 +611,13 @@ IOS_PAYLOAD_CERT=$(openssl base64 -A -in "$EAP_CERT")
 IOS_ID1=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID2=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
 IOS_ID3=$(openssl rand -hex 16 | cut -c1-8)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-4)-$(openssl rand -hex 16 | cut -c1-12)
+# iOS 原生 IKEv2 会忽略服务端通过 CP 下发的 DNS，必须在描述文件里显式写明，
+# 否则会继续用 Wi-Fi/蜂窝的 DNS 造成泄露。与 DNS4/DNS6 保持一致。
+IOS_DNS_XML=""
+for _dns in ${DNS4//,/ } ${DNS6//,/ }; do
+  IOS_DNS_XML="${IOS_DNS_XML}        <string>${_dns}</string>
+"
+done
 umask 077
 cat > "$IOS_PROFILE" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -644,6 +651,12 @@ cat > "$IOS_PROFILE" <<EOF
       <string>IKEv2 VPN (${SERVER_ID})</string>
       <key>VPNType</key>
       <string>IKEv2</string>
+      <key>DNS</key>
+      <dict>
+        <key>ServerAddresses</key>
+        <array>
+${IOS_DNS_XML}        </array>
+      </dict>
       <key>IKEv2</key>
       <dict>
         <key>RemoteAddress</key>
@@ -709,7 +722,7 @@ ${IOS_PAYLOAD_CERT}
 </plist>
 EOF
 chmod 600 "$IOS_PROFILE"
-log "iOS 描述文件已生成：$IOS_PROFILE（含凭据，请妥善保管）"
+log "iOS 描述文件已生成：$IOS_PROFILE（含凭据与 DNS ${DNS4},${DNS6}，请妥善保管）"
 
 # ==================== 8. 防火墙 ====================
 MANGLE4="        ip saddr $POOL4 tcp flags syn tcp option maxseg size set $MSS
