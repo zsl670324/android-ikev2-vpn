@@ -8,7 +8,7 @@
 - PSK 认证，手机端只需填 3 项（服务器地址、标识符、密钥）
 - IPv4/IPv6 双栈：客户端同时获得 `10.49.0.0/24` 与 `fd00:dead:beef:4900::/64` 地址，TS 为 `0.0.0.0/0, ::/0`
 - IPv4 出口 MASQUERADE，IPv6 出口 NAT66
-- 系统防火墙默认拒绝入站，仅放行必要端口及 `EXTRA_TCP_PORTS`（默认放行 8000/tcp）
+- 系统防火墙默认拒绝入站，仅放行必要端口（含 DHCPv6 546/udp）及 `EXTRA_TCP_PORTS`（默认放行 8000/tcp），避免 DHCPv6 租约丢失导致 IPv6 消失
 - MSS 钳制 1360，解决"连上但网页打不开"
 - 自动识别主流发行版与防火墙后端
 
@@ -105,7 +105,7 @@ sudo nft list ruleset                                        # 防火墙规则
 | 连上但收发包都是 0 | 云端未放行 ESP（协议 50） |
 | 连上能 ping 但网页打不开 | MSS 黑洞，检查 MSS=1360 钳制规则 |
 | 移动网络连上但上不了网 | 服务器地址改填 IPv4 地址 |
-| IPv6 网站不通 | VPS 无 IPv6 出网，用 `NO_IPV6=1` 重装 |
+| IPv6 网站不通 / IPv6 连 SSH 卡住 | 先 `ip -6 addr show dev ens5` 看是否有 `2406:.../128` 全局地址；无地址多半是 DHCPv6(546/udp) 被防火墙挡住，重跑本脚本或手动放行 `udp dport 546` 后 `systemctl restart systemd-networkd`；VPS 无 IPv6 出网则用 `NO_IPV6=1` 重装 |
 
 ## 实现说明
 

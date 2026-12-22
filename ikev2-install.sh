@@ -11,8 +11,8 @@
 #
 # 支持防火墙：nftables（默认）、firewalld、ufw、iptables
 #   自动探测在用的前端，并写入对应放行规则；系统级 nftables 规则为默认拒绝入站，
-#   只放行 lo / 已建立连接 / SSH 22 / UDP 500 / UDP 4500 / ESP(协议50) / ICMP
-#   以及 EXTRA_TCP_PORTS 指定的额外 TCP 端口（默认 8000）。
+#   只放行 lo / 已建立连接 / SSH 22 / DHCPv4(68) / DHCPv6(546) / UDP 500 / UDP 4500 /
+#   ESP(协议50) / ICMP 以及 EXTRA_TCP_PORTS 指定的额外 TCP 端口（默认 8000）。
 #
 # 用法：
 #   bash ikev2-install.sh
@@ -86,10 +86,12 @@ do_uninstall() {
     done
     swanctl --flush-certs >/dev/null 2>&1 || true
   fi
-  for svc in strongswan strongswan-swanctl strongswan-starter charon-systemd strongswan.service; do
+  for svc in strongswan strongswan-swanctl strongswan-starter charon-systemd strongswan.service ikev2-sysctl.service; do
     systemctl stop "$svc" >/dev/null 2>&1 || true
     systemctl disable "$svc" >/dev/null 2>&1 || true
   done
+  rm -f /etc/systemd/system/ikev2-sysctl.service
+  systemctl daemon-reload >/dev/null 2>&1 || true
   if command -v rc-service >/dev/null 2>&1; then
     rc-service strongswan stop >/dev/null 2>&1 || true
     rc-update del strongswan default >/dev/null 2>&1 || true
@@ -146,6 +148,8 @@ table inet filter {
         iif lo accept
         ct state established,related accept
         tcp dport 22 accept
+        udp dport 68 accept
+        udp dport 546 accept
         ip protocol icmp accept
         ip6 nexthdr icmpv6 accept
     }
@@ -386,6 +390,26 @@ if [ -n "${IFACE:-}" ]; then
     echo "net.ipv6.conf.${IFACE}.accept_ra = 2" >> /etc/sysctl.d/99-ikev2-vpn.conf
 fi
 sysctl -p /etc/sysctl.d/99-ikev2-vpn.conf >/dev/null 2>&1 || true
+# systemd-sysctl 在网卡改名（如 eth0 -> ens5）之前运行，上面的按网卡配置会在开机时失败；
+# 额外装一个 oneshot 服务，在 network-online 之后补写 accept_ra=2，避免 IPv6 消失。
+if [ "$INIT" = systemd ] && [ -n "${IFACE:-}" ]; then
+  SYSCTL_BIN="$(command -v sysctl)"
+  cat > /etc/systemd/system/ikev2-sysctl.service <<EOF
+[Unit]
+Description=Apply IKEv2 IPv6 sysctl after network is online
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${SYSCTL_BIN} -w net.ipv6.conf.${IFACE}.accept_ra=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  systemctl enable --now ikev2-sysctl.service >/dev/null 2>&1 || true
+fi
 log "sysctl 已写入"
 
 # ==================== 6. 禁用无用插件（消除日志噪音） ====================
@@ -725,6 +749,8 @@ table inet filter {
         iif lo accept
         ct state established,related accept
         tcp dport 22 accept
+        udp dport 68 accept
+        udp dport 546 accept
 ${EXTRA_TCP_NFT}        udp dport 500 accept
         udp dport 4500 accept
         ip protocol 50 accept
@@ -752,13 +778,15 @@ ${MANGLE6}
 }
 EOF
   nft -c -f /etc/nftables.conf || die "nftables 规则校验失败"
-  log "nftables 规则已写入（默认拒绝入站，放行 VPN 端口 + SSH + TCP ${EXTRA_TCP_PORTS:-无} + ICMP）"
+  log "nftables 规则已写入（默认拒绝入站，放行 VPN 端口 + SSH + DHCP + TCP ${EXTRA_TCP_PORTS:-无} + ICMP）"
 fi
 
 # 8b. firewalld（若在用）
 if [ "$INIT" = systemd ] && systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
   firewall-cmd --permanent --add-service=ipsec >/dev/null 2>&1 || true
   firewall-cmd --permanent --add-port=22/tcp >/dev/null 2>&1 || true
+  firewall-cmd --permanent --add-port=68/udp >/dev/null 2>&1 || true
+  firewall-cmd --permanent --add-port=546/udp >/dev/null 2>&1 || true
   for _port in $EXTRA_TCP_PORTS; do
     firewall-cmd --permanent --add-port="${_port}/tcp" >/dev/null 2>&1 || true
   done
@@ -775,6 +803,8 @@ fi
 # 8c. ufw（若在用）
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi 'active'; then
   ufw allow 22/tcp >/dev/null 2>&1 || true
+  ufw allow 68/udp >/dev/null 2>&1 || true
+  ufw allow 546/udp >/dev/null 2>&1 || true
   for _port in $EXTRA_TCP_PORTS; do
     ufw allow "${_port}/tcp" >/dev/null 2>&1 || true
   done
@@ -789,6 +819,8 @@ if ! command -v nft >/dev/null 2>&1 && command -v iptables >/dev/null 2>&1; then
   for _port in $EXTRA_TCP_PORTS; do
     iptables -I INPUT -p tcp --dport "$_port" -j ACCEPT 2>/dev/null || true
   done
+  iptables -I INPUT -p udp --dport 68 -j ACCEPT 2>/dev/null || true
+  iptables -I INPUT -p udp --dport 546 -j ACCEPT 2>/dev/null || true
   iptables -I INPUT -p udp --dport 500 -j ACCEPT 2>/dev/null || true
   iptables -I INPUT -p udp --dport 4500 -j ACCEPT 2>/dev/null || true
   iptables -I INPUT -p 50 -j ACCEPT 2>/dev/null || true
