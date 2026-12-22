@@ -8,7 +8,7 @@
 - PSK 认证，手机端只需填 3 项（服务器地址、标识符、密钥）
 - IPv4/IPv6 双栈：客户端同时获得 `10.49.0.0/24` 与 `fd00:dead:beef:4900::/64` 地址，TS 为 `0.0.0.0/0, ::/0`
 - IPv4 出口 MASQUERADE，IPv6 出口 NAT66
-- 系统防火墙默认拒绝入站，仅放行必要端口
+- 系统防火墙默认拒绝入站，仅放行必要端口及 `EXTRA_TCP_PORTS`（默认放行 8000/tcp）
 - MSS 钳制 1360，解决"连上但网页打不开"
 - 自动识别主流发行版与防火墙后端
 
@@ -26,7 +26,7 @@
 
 - **nftables**（默认，写入 `/etc/nftables.conf`）
 - **firewalld**（自动 `add-service=ipsec`）
-- **ufw**（放行 500/4500/ESP/22）
+- **ufw**（放行 500/4500/ESP/22 及额外 TCP 端口）
 - **iptables**（无 nft 时兜底）
 
 ## 一键安装
@@ -55,6 +55,8 @@ bash <(curl -fsSL https://raw.githubusercontent.com/zsl670324/android-ikev2-vpn/
 ```bash
 SERVER_ID=us.huxiao.ccwu.cc PSK=xxxx bash ikev2-install.sh   # 指定服务器标识与密钥
 NO_IPV6=1 bash ikev2-install.sh                              # VPS 无 IPv6 出网时
+EXTRA_TCP_PORTS="8000 8080" bash ikev2-install.sh            # 额外放行 TCP 端口（默认 8000，空格分隔）
+EXTRA_TCP_PORTS="" bash ikev2-install.sh                     # 不额外放行 TCP 端口
 POOL4=10.49.0.0/24 POOL6=fd00:dead:beef:4900::/64 bash ikev2-install.sh
 DNS4=1.1.1.1,8.8.8.8 DNS6=2606:4700:4700::1111,2001:4860:4860::8888 bash ikev2-install.sh
 ```
@@ -68,6 +70,7 @@ DNS4=1.1.1.1,8.8.8.8 DNS6=2606:4700:4700::1111,2001:4860:4860::8888 bash ikev2-i
 | UDP 500 | IKE 握手 |
 | UDP 4500 | NAT-T 数据 |
 | **IP 协议号 50 (ESP)** | 无 NAT 直连时的加密数据 |
+| TCP 8000（或 `EXTRA_TCP_PORTS` 指定端口） | 脚本默认放行的额外 TCP 服务端口 |
 
 ⚠️ ESP 不是 TCP/UDP，只放行端口不够。Lightsail 里选"所有协议 / All"。Lightsail 的 IPv4 与 IPv6 防火墙是两套独立规则，都要加。
 

@@ -11,13 +11,16 @@
 #
 # 支持防火墙：nftables（默认）、firewalld、ufw、iptables
 #   自动探测在用的前端，并写入对应放行规则；系统级 nftables 规则为默认拒绝入站，
-#   只放行 lo / 已建立连接 / SSH 22 / UDP 500 / UDP 4500 / ESP(协议50) / ICMP。
+#   只放行 lo / 已建立连接 / SSH 22 / UDP 500 / UDP 4500 / ESP(协议50) / ICMP
+#   以及 EXTRA_TCP_PORTS 指定的额外 TCP 端口（默认 8000）。
 #
 # 用法：
 #   bash ikev2-install.sh
 #   SERVER_ID=us.huxiao.ccwu.cc PSK=xxxx bash ikev2-install.sh
 #   SERVER_ID=us.huxiao.ccwu.cc bash ikev2-install.sh  # 同时生成移动网络 UDP 封装配置
 #   NO_IPV6=1 bash ikev2-install.sh
+#   EXTRA_TCP_PORTS="8000 8080" bash ikev2-install.sh  # 自定义额外放行 TCP 端口
+#   EXTRA_TCP_PORTS="" bash ikev2-install.sh           # 不额外放行 TCP 端口
 #   POOL4=10.49.0.0/24 POOL6=fd00:dead:beef:4900::/64 DNS4=1.1.1.1,8.8.8.8 bash ikev2-install.sh
 #
 # 安装后仍需人工完成（脚本无法代做）：
@@ -37,6 +40,7 @@ MSS="${MSS:-1360}"
 NO_IPV6="${NO_IPV6:-0}"
 EAP_ID="${EAP_ID:-mobile-android}"
 EAP_PASSWORD="${EAP_PASSWORD:-}"
+EXTRA_TCP_PORTS="${EXTRA_TCP_PORTS:-8000}"
 
 log()  { printf '\033[1;32m[*]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
@@ -700,6 +704,17 @@ table ip6 nat {
 }"
 fi
 
+# 额外放行的 TCP 端口（空格分隔，默认 8000；设为空则不放行）
+EXTRA_TCP_NFT=""
+for _port in $EXTRA_TCP_PORTS; do
+  case "$_port" in
+    ''|*[!0-9]*) die "EXTRA_TCP_PORTS 只能包含数字端口，用空格分隔" ;;
+  esac
+  [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || die "EXTRA_TCP_PORTS 端口必须在 1-65535 之间"
+  EXTRA_TCP_NFT="${EXTRA_TCP_NFT}        tcp dport ${_port} accept
+"
+done
+
 # 8a. nftables（系统级，默认拒绝入站）
 if command -v nft >/dev/null 2>&1; then
   cat > /etc/nftables.conf <<EOF
@@ -710,7 +725,7 @@ table inet filter {
         iif lo accept
         ct state established,related accept
         tcp dport 22 accept
-        udp dport 500 accept
+${EXTRA_TCP_NFT}        udp dport 500 accept
         udp dport 4500 accept
         ip protocol 50 accept
         ip6 nexthdr 50 accept
@@ -737,13 +752,16 @@ ${MANGLE6}
 }
 EOF
   nft -c -f /etc/nftables.conf || die "nftables 规则校验失败"
-  log "nftables 规则已写入（默认拒绝入站，仅放行 VPN 端口 + SSH + ICMP）"
+  log "nftables 规则已写入（默认拒绝入站，放行 VPN 端口 + SSH + TCP ${EXTRA_TCP_PORTS:-无} + ICMP）"
 fi
 
 # 8b. firewalld（若在用）
 if [ "$INIT" = systemd ] && systemctl is-active --quiet firewalld 2>/dev/null && command -v firewall-cmd >/dev/null 2>&1; then
   firewall-cmd --permanent --add-service=ipsec >/dev/null 2>&1 || true
   firewall-cmd --permanent --add-port=22/tcp >/dev/null 2>&1 || true
+  for _port in $EXTRA_TCP_PORTS; do
+    firewall-cmd --permanent --add-port="${_port}/tcp" >/dev/null 2>&1 || true
+  done
   firewall-cmd --permanent --direct --add-rule ipv4 filter FORWARD 0 \
     -s "$POOL4" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS" >/dev/null 2>&1 || true
   if [ "$IPV6" = "1" ]; then
@@ -751,20 +769,26 @@ if [ "$INIT" = systemd ] && systemctl is-active --quiet firewalld 2>/dev/null &&
       -s "$POOL6" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss "$MSS" >/dev/null 2>&1 || true
   fi
   firewall-cmd --reload >/dev/null 2>&1 || true
-  log "firewalld 已放行 ipsec 服务（500/4500/ESP）"
+  log "firewalld 已放行 ipsec 服务（500/4500/ESP）及 TCP ${EXTRA_TCP_PORTS:-无}"
 fi
 
 # 8c. ufw（若在用）
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi 'active'; then
   ufw allow 22/tcp >/dev/null 2>&1 || true
+  for _port in $EXTRA_TCP_PORTS; do
+    ufw allow "${_port}/tcp" >/dev/null 2>&1 || true
+  done
   ufw allow 500/udp >/dev/null 2>&1 || true
   ufw allow 4500/udp >/dev/null 2>&1 || true
   ufw allow proto esp >/dev/null 2>&1 || true
-  log "ufw 已放行 22/tcp、500/udp、4500/udp、ESP"
+  log "ufw 已放行 22/tcp、TCP ${EXTRA_TCP_PORTS:-无}、500/udp、4500/udp、ESP"
 fi
 
 # 8d. iptables 兜底（无 nft 时）
 if ! command -v nft >/dev/null 2>&1 && command -v iptables >/dev/null 2>&1; then
+  for _port in $EXTRA_TCP_PORTS; do
+    iptables -I INPUT -p tcp --dport "$_port" -j ACCEPT 2>/dev/null || true
+  done
   iptables -I INPUT -p udp --dport 500 -j ACCEPT 2>/dev/null || true
   iptables -I INPUT -p udp --dport 4500 -j ACCEPT 2>/dev/null || true
   iptables -I INPUT -p 50 -j ACCEPT 2>/dev/null || true
@@ -773,7 +797,7 @@ if ! command -v nft >/dev/null 2>&1 && command -v iptables >/dev/null 2>&1; then
     ip6tables -I INPUT -p 50 -j ACCEPT 2>/dev/null || true
     ip6tables -I INPUT -p ipv6-icmp -j ACCEPT 2>/dev/null || true
   fi
-  log "iptables 规则已添加"
+  log "iptables 规则已添加（含 TCP ${EXTRA_TCP_PORTS:-无}）"
 fi
 
 # ==================== 9. 启动服务 ====================
